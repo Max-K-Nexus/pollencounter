@@ -12,6 +12,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 
 # ============================================================
 # Codici specie
@@ -300,12 +301,18 @@ def descrivi_quando(dt, adesso):
 # ============================================================
 # Concentrazione e soglie
 # ============================================================
+def _concentrazione_arrotondata(conta, fattore, giorni=1):
+    """Come ROUND del template Excel: un solo arrotondamento, dopo la divisione."""
+    valore = Decimal(conta) * Decimal(str(fattore)) / giorni
+    return float(valore.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
 def concentrazione(conta, fattore):
     """Unico punto di calcolo conta -> concentrazione (p/m3). Ritorna float
     arrotondato a 1 decimale, o None se la conta e' 0."""
     if not conta:
         return None
-    return round(conta * fattore, 1)
+    return _concentrazione_arrotondata(conta, fattore)
 
 
 FATTORE_MAX = 100
@@ -426,7 +433,7 @@ def righe_bollettino(conteggi, fattore, soglie):
         if not any(v > 0 for v in totali_giorno):
             continue
         conc = [concentrazione(v, fattore) or 0.0 for v in totali_giorno]
-        media = round(sum(conc) / 7, 1)
+        media = _concentrazione_arrotondata(sum(totali_giorno), fattore, giorni=7)
         soglia_tuple = soglia_famiglia(soglie, famiglia)
         righe.append(RigaBollettino(
             nome_ita=nome_ita, nome_eng=nome_eng,

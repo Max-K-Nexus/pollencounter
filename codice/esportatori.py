@@ -7,8 +7,10 @@ Non modificare la struttura dei fogli 'riepilogo_settimana' e 'dati_grezzi'
 (vedi CLAUDE.md): le righe sono fisse (pollini 6-52, spore 58-69).
 """
 
+import os
 import re
-from datetime import datetime, timedelta
+import tempfile
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 try:
@@ -47,6 +49,23 @@ FONT_BOLD_BIG = Font(bold=True, size=14) if openpyxl else None
 FONT_BIANCO_BOLD = Font(color="FFFFFF", bold=True) if openpyxl else None
 ALIGN_CENTER = Alignment(horizontal="center") if openpyxl else None
 ALIGN_CENTER_WRAP = Alignment(horizontal="center", wrap_text=True) if openpyxl else None
+
+
+def _salva_atomico(documento, percorso):
+    """Sostituisce un documento solo dopo aver scritto il nuovo nello stesso volume."""
+    percorso.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=percorso.parent, prefix=".pollencounter-",
+                                     suffix=".tmp", delete=False) as file:
+        temporaneo = Path(file.name)
+    try:
+        documento.save(str(temporaneo))
+        with temporaneo.open("rb+") as file:
+            os.fsync(file.fileno())
+        if percorso.exists():
+            temporaneo.chmod(percorso.stat().st_mode & 0o777)
+        os.replace(temporaneo, percorso)
+    finally:
+        temporaneo.unlink(missing_ok=True)
 
 
 # ============================================================
@@ -176,9 +195,10 @@ def esporta_xlsx(settimana, path, soglie=None):
 
     colora_bollettino(ws, soglie)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    wb.save(path)
-    wb.close()
+    try:
+        _salva_atomico(wb, path)
+    finally:
+        wb.close()
     return path
 
 
@@ -295,13 +315,13 @@ def _migra_a_formule(ws, ws_cal):
         data = ws.cell(row=riga, column=1).value
         if data is None:
             continue
-        righe_per_data.setdefault(str(data).strip(), []).append(riga)
+        righe_per_data.setdefault(_chiave_data(data), []).append(riga)
         for codice in POLLINI_CODICI + SPORE_CODICI:
             ws.cell(row=riga, column=_ann_col_conc(codice)).value = \
                 _formula_concentrazione(_ann_col_grezzo(codice), riga)
     for col in range(_CAL_COL_DATE_START, ws_cal.max_column + 1):
         data = ws_cal.cell(row=_CAL_HEADER_ROW, column=col).value
-        righe = righe_per_data.get(str(data).strip()) if data else None
+        righe = righe_per_data.get(_chiave_data(data)) if data else None
         if righe and len(righe) == 1:
             _scrivi_formule_calendario(ws_cal, col, ws.title, righe[0])
 
@@ -390,19 +410,25 @@ def crea_intestazione_annuale(ws, anno, fattore=dominio.FATTORE_DEFAULT):
     _scrivi_fattore_annuale(ws, fattore)
 
 
+def _chiave_data(valore):
+    # Excel puo' convertire le date testuali in vere date al salvataggio.
+    return valore.strftime("%d/%m/%Y") if isinstance(valore, date) else str(valore).strip()
+
+
 def trova_riga_per_data(ws, data_str):
-    for row in range(4, ws.max_row + 1):
+    """L'ultima riga della data e' quella mostrata nel foglio Wnn."""
+    for row in range(ws.max_row, 3, -1):
         val = ws.cell(row=row, column=1).value
-        if val and str(val).strip() == data_str:
+        if val and _chiave_data(val) == data_str:
             return row
     return None
 
 
 def _prossima_riga_annuale(ws):
-    for row in range(4, ws.max_row + 2):
-        if ws.cell(row=row, column=1).value is None:
-            return row
-    return ws.max_row + 1
+    for row in range(ws.max_row, 3, -1):
+        if ws.cell(row=row, column=1).value is not None:
+            return row + 1
+    return 4
 
 
 def scrivi_riga_annuale(ws, riga, data_str, dati, modo):
@@ -422,10 +448,12 @@ def scrivi_riga_annuale(ws, riga, data_str, dati, modo):
         if col_grezzo is None:
             continue
 
-        if modo == "somma" and val_nuovo > 0:
+        if modo == "somma":
             val_esistente = ws.cell(row=riga, column=col_grezzo).value
-            if isinstance(val_esistente, (int, float)):
-                val_nuovo = int(val_esistente) + val_nuovo
+            if val_esistente is not None:
+                if not isinstance(val_esistente, (int, float)):
+                    raise ValueError(f"Conteggio non numerico per {codice} il {data_str}.")
+                val_nuovo += val_esistente
 
         cell_g = ws.cell(row=riga, column=col_grezzo)
         cell_g.value = val_nuovo if val_nuovo > 0 else None
@@ -447,24 +475,31 @@ def scrivi_riga_annuale(ws, riga, data_str, dati, modo):
     return riga
 
 
-def _nome_foglio_settimana(lunedi):
-    return f"W{dominio.numero_settimana(lunedi):02d}"
+def _nome_foglio_settimana(lunedi, wb_ann):
+    # L'anno civile del lunedi' puo' contenere due W01 ISO (es. 2024).
+    # Conserva il nome storico del primo foglio, anche se creato a dicembre.
+    base = f"W{dominio.numero_settimana(lunedi):02d}"
+    datato = f"{base}_{lunedi:%Y-%m-%d}"
+    for nome in (base, datato):
+        if nome in wb_ann.sheetnames and f"{lunedi:%d/%m/%Y} / " in str(wb_ann[nome]["A1"].value):
+            return nome
+    if base not in wb_ann.sheetnames:
+        return base
+    if datato not in wb_ann.sheetnames:
+        return datato
+    raise ValueError(f"Il foglio {datato} non corrisponde alla settimana richiesta.")
 
 
 def _posizione_foglio_settimana(wb_ann, nome_foglio):
-    nomi = wb_ann.sheetnames
-    num_fissi = sum(1 for n in nomi if not re.match(r"^W\d+$", n))
-    nuovo_num = int(nome_foglio[1:])
-    pos = num_fissi
-    for n in nomi:
-        if re.match(r"^W\d+$", n) and int(n[1:]) < nuovo_num:
-            pos += 1
-    return pos
+    for pos, nome in enumerate(wb_ann.sheetnames):
+        if re.fullmatch(r"W\d{2}(_\d{4}-\d{2}-\d{2})?", nome) and nome > nome_foglio:
+            return pos
+    return len(wb_ann.sheetnames)
 
 
 def crea_foglio_settimana_annuale(wb_ann, conteggi, lunedi, fattore):
     """Crea o sovrascrive il foglio settimanale (es. 'W08') nel riepilogo annuale."""
-    nome_foglio = _nome_foglio_settimana(lunedi)
+    nome_foglio = _nome_foglio_settimana(lunedi, wb_ann)
     domenica = lunedi + timedelta(days=6)
     settimana_num = dominio.numero_settimana(lunedi)
 
@@ -664,18 +699,18 @@ def crea_intestazione_calendario(ws, anno):
 
 
 def trova_colonna_per_data_calendario(ws, data_str):
-    for col in range(_CAL_COL_DATE_START, ws.max_column + 1):
+    for col in range(ws.max_column, _CAL_COL_DATE_START - 1, -1):
         val = ws.cell(row=_CAL_HEADER_ROW, column=col).value
-        if val and str(val).strip() == data_str:
+        if val and _chiave_data(val) == data_str:
             return col
     return None
 
 
 def _prossima_colonna_calendario(ws):
-    for col in range(_CAL_COL_DATE_START, ws.max_column + 2):
-        if ws.cell(row=_CAL_HEADER_ROW, column=col).value is None:
-            return col
-    return ws.max_column + 1
+    for col in range(ws.max_column, _CAL_COL_DATE_START - 1, -1):
+        if ws.cell(row=_CAL_HEADER_ROW, column=col).value is not None:
+            return col + 1
+    return _CAL_COL_DATE_START
 
 
 def _scrivi_formule_calendario(ws, col, titolo_dati, riga_dati):
@@ -736,39 +771,85 @@ def raccogli_dati_giornalieri(conteggi):
     return risultato
 
 
-def esporta_riepilogo_annuale(settimana, cartella, scegli_duplicati=None, avvisa=None):
+def _giorni_azzerati(settimana):
+    """Solo rettifiche esplicite nel log, anche dopo la riapertura di un .xlsx.
+
+    Un giorno senza letture o con sole note non autorizza la cancellazione
+    di dati preesistenti. Il log delle correzioni usa il formato di Settimana.correggi.
+    """
+    date = {r["data"] for r in settimana.log
+            if r.get("codice") in dominio.CODICI_SPECIE
+            and re.fullmatch(r"CORREZIONE [1-9]\d*->0", str(r.get("nota") or ""))}
+    return {g for g in range(1, 8)
+            if settimana.data_str_giorno(g) in date and settimana.totale_giorno(g) == 0}
+
+
+def _conteggi_da_righe(ws, righe):
+    """Il foglio Wnn deve riflettere i valori finali, anche per i giorni saltati."""
+    return {
+        codice: [(ws.cell(r, _ann_col_grezzo(codice)).value or 0) if r else 0
+                 for r in righe]
+        for codice in dominio.TUTTI_CODICI
+    }
+
+
+def esporta_riepilogo_annuale(settimana, cartella, scegli_duplicati=None, avvisa=None,
+                               conferma_azzeramento=None):
     """Esporta i dati settimanali nel file riepilogo annuale.
 
     scegli_duplicati: callback(data_str) -> 'a' (sovrascrivi) / 'b' (nuova riga)
     / 'c' (somma) / 'annulla' (lascia il giorno invariato, non lo esporta),
-    chiamata solo se il giorno e' gia' presente. Se None e c'e' un duplicato,
-    si sovrascrive senza chiedere.
+    chiamata per ogni giorno gia' presente. Con piu' righe per la stessa
+    data si aggiorna l'ultima. Se None, si sovrascrive senza chiedere.
+    conferma_azzeramento: callback(data_str) -> bool, separata dai duplicati.
+    Senza conferma esplicita, un giorno interamente azzerato resta invariato.
     avvisa: callback(messaggio) chiamata se il file annuale usa gia' un
     fattore di conversione diverso da quello della settimana (il file tiene il
     proprio: l'unica cella del fattore vale per tutto il foglio).
     Ritorna (percorso, n_giorni_esportati) o (None, 0) se non c'e' nulla da esportare.
     """
-    fattore = settimana.fattore
     anno = settimana.lunedi.year
     percorso = Path(cartella) / archivio.nome_annuale(anno)
-
     dati_settimana = raccogli_dati_giornalieri(settimana.conteggi)
+    esistente = percorso.exists()
+    if esistente and conferma_azzeramento:
+        for giorno in _giorni_azzerati(settimana):
+            dati_settimana[giorno] = {}
     if not dati_settimana:
         return None, 0
 
+    wb_ann = openpyxl.load_workbook(percorso) if esistente else openpyxl.Workbook()
+    try:
+        n = _aggiorna_annuale(wb_ann, esistente, settimana, dati_settimana,
+                              scegli_duplicati, avvisa, conferma_azzeramento)
+        if n:
+            wb_ann.calculation.fullCalcOnLoad = True
+            _salva_atomico(wb_ann, percorso)
+        return percorso, n
+    finally:
+        wb_ann.close()
+
+
+def _aggiorna_annuale(wb_ann, esistente, settimana, dati_settimana, scegli_duplicati,
+                      avvisa, conferma_azzeramento):
+    anno = settimana.lunedi.year
+    fattore = settimana.fattore
+    titolo = f"Dati {anno}"
     migra = False
-    if percorso.exists():
-        wb_ann = openpyxl.load_workbook(percorso)
-        ws = wb_ann.active
+    if esistente:
+        if titolo not in wb_ann.sheetnames:
+            raise ValueError(f"Nel riepilogo annuale manca il foglio '{titolo}'.")
+        ws = wb_ann[titolo]
+        if ws["A3"].value != "Data" or ws.cell(3, _ANN_CONC_DATA).value != "Data":
+            raise ValueError(f"Intestazione del foglio '{titolo}' non riconosciuta.")
         fattore_file = _leggi_fattore_annuale(ws)
         if fattore_file is None:        # file creato prima della cella del fattore
             fattore_file = _deduci_fattore_file_vecchio(ws) or fattore
             _scrivi_fattore_annuale(ws, fattore_file)
             migra = True
     else:
-        wb_ann = openpyxl.Workbook()
         ws = wb_ann.active
-        ws.title = f"Dati {anno}"
+        ws.title = titolo
         fattore_file = fattore
         crea_intestazione_annuale(ws, anno, fattore)
 
@@ -792,46 +873,37 @@ def esporta_riepilogo_annuale(settimana, cartella, scegli_duplicati=None, avvisa
             f"{_rif_fattore().replace('$', '')} del foglio '{ws.title}' (in alto a destra della "
             f"tabella delle concentrazioni): tutte le concentrazioni si aggiornano da sole.")
 
-    scelta_duplicati = None
     giorni_scritti = 0
+    date = [settimana.data_giorno(g).strftime("%d/%m/%Y") for g in range(1, 8)]
+    righe = [trova_riga_per_data(ws, data) for data in date]
+    for giorno_num, dati in sorted(dati_settimana.items()):
+        indice = giorno_num - 1
+        data_str = date[indice]
+        riga = righe[indice]
+        scelta = "a"
+        if not dati:
+            if not riga or not conferma_azzeramento(data_str):
+                continue
+        elif riga and scegli_duplicati:
+            scelta = scegli_duplicati(data_str)
+            if scelta == "annulla":
+                continue
+        if scelta not in ("a", "b", "c"):
+            raise ValueError(f"Scelta duplicati non riconosciuta: {scelta!r}")
 
-    for giorno_num in sorted(dati_settimana.keys()):
-        data_str = settimana.data_giorno(giorno_num).strftime("%d/%m/%Y")
-        dati = dati_settimana[giorno_num]
-
-        riga_esistente = trova_riga_per_data(ws, data_str)
-        if riga_esistente:
-            if scelta_duplicati is None:
-                scelta_duplicati = scegli_duplicati(data_str) if scegli_duplicati else "a"
-            if scelta_duplicati == "annulla":
-                continue  # giorno gia' presente, l'utente ha annullato: non lo tocca
-            if scelta_duplicati == "a":
-                riga_dati = scrivi_riga_annuale(ws, riga_esistente, data_str, dati, "sovrascrivi")
-            elif scelta_duplicati == "b":
-                riga_dati = scrivi_riga_annuale(ws, _prossima_riga_annuale(ws), data_str, dati, "nuovo")
-            else:
-                riga_dati = scrivi_riga_annuale(ws, riga_esistente, data_str, dati, "somma")
-        else:
-            riga_dati = scrivi_riga_annuale(ws, _prossima_riga_annuale(ws), data_str, dati, "nuovo")
-
-        col_esistente = trova_colonna_per_data_calendario(ws_cal, data_str)
-        if col_esistente and scelta_duplicati != "b":
-            col_cal = col_esistente
-        else:
-            col_cal = _prossima_colonna_calendario(ws_cal)
-        scrivi_colonna_calendario(ws_cal, col_cal, data_str, ws.title, riga_dati)
-
+        if not riga or scelta == "b":
+            riga = _prossima_riga_annuale(ws)
+        modo = "somma" if scelta == "c" else "sovrascrivi"
+        righe[indice] = scrivi_riga_annuale(ws, riga, data_str, dati, modo)
+        col = None if scelta == "b" else trova_colonna_per_data_calendario(ws_cal, data_str)
+        scrivi_colonna_calendario(ws_cal, col or _prossima_colonna_calendario(ws_cal),
+                                  data_str, ws.title, riga)
         giorni_scritti += 1
 
-    crea_foglio_settimana_annuale(wb_ann, settimana.conteggi, settimana.lunedi, fattore)
-
-    # openpyxl non salva i risultati delle formule: Excel/LibreOffice li
-    # calcolano all'apertura.
-    wb_ann.calculation.fullCalcOnLoad = True
-    percorso.parent.mkdir(parents=True, exist_ok=True)
-    wb_ann.save(percorso)
-    wb_ann.close()
-    return percorso, giorni_scritti
+    if giorni_scritti:
+        crea_foglio_settimana_annuale(wb_ann, _conteggi_da_righe(ws, righe),
+                                      settimana.lunedi, fattore)
+    return giorni_scritti
 
 
 # ============================================================
@@ -1005,8 +1077,7 @@ def genera_bollettini_word(settimana, cartella, soglie=None):
             _set_row_height(new_row, 360)
 
         output_path = Path(cartella) / archivio.nome_bollettino(lang, lunedi)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        doc.save(str(output_path))
+        _salva_atomico(doc, output_path)
         percorsi_creati.append(output_path)
 
     return percorsi_creati
@@ -1075,6 +1146,5 @@ def genera_cheatsheet_codici(cartella):
             cell.width = larghezza
 
     percorso = Path(cartella) / archivio.NOME_ELENCO_CODICI
-    percorso.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(str(percorso))
+    _salva_atomico(doc, percorso)
     return percorso

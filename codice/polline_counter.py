@@ -397,7 +397,7 @@ def menu_uscita_salvataggio(settimana, journal, percorso_salvato):
                     if risp2 != "s":
                         continue
 
-            esportatori.esporta_xlsx(settimana, percorso)
+            esportatori.esporta_xlsx(settimana, percorso, soglie=esportatori.carica_soglie(RADICE))
             print(f"\n  [OK] File salvato: {percorso}")
             journal.elimina()
             return percorso
@@ -417,12 +417,15 @@ def menu_uscita_salvataggio(settimana, journal, percorso_salvato):
 
 def _scegli_duplicati_interattivo(data_str):
     print(f"\n  Il giorno '{data_str}' e' gia' presente nel riepilogo.")
-    print("  Come gestire i duplicati?")
+    print("  Come gestire questa data? Se ci sono piu' righe si usa l'ultima.")
     print("    a) Sovrascrivere i dati esistenti")
     print("    b) Aggiungere una nuova riga")
     print("    c) Sommare ai dati esistenti")
+    print("    d) Lasciare invariato questo giorno")
     while True:
-        risp = input("  Scelta (a/b/c): ").strip().lower()
+        risp = input("  Scelta (a/b/c/d): ").strip().lower()
+        if risp == "d":
+            return "annulla"
         if risp in ("a", "b", "c"):
             return risp
         print("  Scelta non valida.")
@@ -486,7 +489,7 @@ def sessione_giorno(settimana, journal, giorno_num, stato):
                 cambia_fattore(settimana, journal)
             elif lettera == "s":
                 percorso = stato.get("percorso_salvato") or chiedi_percorso_salvataggio(settimana)
-                esportatori.esporta_xlsx(settimana, percorso)
+                esportatori.esporta_xlsx(settimana, percorso, soglie=esportatori.carica_soglie(RADICE))
                 stato["percorso_salvato"] = percorso
                 print(f"  [OK] File salvato: {percorso}")
             elif lettera == "u":
@@ -543,8 +546,13 @@ def _esporta_annuale(settimana):
     cartella = archivio.prepara_anno(RADICE, settimana.lunedi.year)
     percorso, n = esportatori.esporta_riepilogo_annuale(
         settimana, cartella, scegli_duplicati=_scegli_duplicati_interattivo,
-        avvisa=lambda messaggio: print("\n  ATTENZIONE: " + messaggio.replace("\n", "\n  ")))
-    if percorso:
+        avvisa=lambda messaggio: print("\n  ATTENZIONE: " + messaggio.replace("\n", "\n  ")),
+        conferma_azzeramento=lambda data: input(
+            f"  Rettifica a zero del {data}. Azzerare tutti i conteggi "
+            "dell'ultima riga per questa data? (s/N): ").strip().lower() == "s")
+    if percorso and not n:
+        print("  Riepilogo annuale invariato.")
+    elif percorso:
         print(f"\n  [OK] Riepilogo annuale aggiornato: {percorso}")
         print(f"       {n} giorni esportati, fattore={settimana.fattore}")
     else:
@@ -587,8 +595,15 @@ def main():
     tipo, path = chiedi_ripresa_o_nuovo(RADICE)
 
     if tipo == "journal":
-        settimana = sessione.ripristina_da_journal(path)
-        journal = sessione.Journal.riprendi(path)
+        try:
+            settimana = sessione.ripristina_da_journal(path)
+            journal = sessione.Journal.riprendi(path)
+        except (OSError, ValueError) as e:
+            print(f"  Recupero non riuscito: {e}")
+            return
+        if journal.backup:
+            print("  Ultima riga incompleta. Verifica l'ultima operazione.")
+            print(f"  Copia del file originale: {journal.backup}")
         print(f"\n  Sessione ripristinata: settimana del {settimana.lunedi.strftime('%d-%m-%Y')}")
         display_menu()
         lunedi = settimana.lunedi
@@ -602,14 +617,19 @@ def main():
         display_menu()
         lunedi = chiedi_settimana(settimana.lunedi)
         settimana.lunedi = lunedi
-        journal = _apri_journal(lunedi)
-        journal.avvia(settimana)
     else:
         display_menu()
         lunedi = chiedi_settimana()
         settimana = sessione.Settimana(lunedi)
+
+    if tipo != "journal":
         journal = _apri_journal(lunedi)
-        journal.avvia(settimana)
+        try:
+            journal.avvia(settimana, sovrascrivi=False)
+        except FileExistsError:
+            print(f"  Esiste un lavoro non salvato per questa settimana: {journal.path}")
+            print("  Riavvia il programma e riprendi la sessione interrotta.")
+            return
 
     stato = {"percorso_salvato": None}
 
