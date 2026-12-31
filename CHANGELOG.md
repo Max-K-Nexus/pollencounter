@@ -4,6 +4,24 @@ Log delle modifiche apportate al progetto, compilato al termine di ogni task.
 
 ---
 
+## 2026-12-31
+
+### Integrità dei riepiloghi e recupero delle sessioni
+
+- Il riepilogo aggiorna il foglio Dati dell'anno anche se Excel ha aperto
+  il Calendario. Somma conserva le specie già registrate. La scelta sui
+  duplicati vale per la singola data e il foglio Wnn usa i conteggi finali.
+- Una rettifica a zero dell'intera giornata richiede conferma. Due settimane
+  ISO W01 nello stesso anno civile hanno fogli distinti.
+- Anteprima e bollettini Word seguono il calcolo e l'arrotondamento del
+  template Excel. La CLI cerca le soglie nella radice dell'archivio.
+- Ogni file Excel o Word viene sostituito dopo la scrittura su un file
+  temporaneo. Una data J3 illeggibile interrompe l'importazione.
+- Il recupero conserva una copia del journal se l'ultima scrittura è
+  incompleta. La CLI protegge le sessioni già presenti.
+
+---
+
 ## 2026-10-16
 
 ### Archivio: una cartella per anno e per settimana, un solo modulo che decide i percorsi

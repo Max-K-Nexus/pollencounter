@@ -189,6 +189,23 @@ class Settimana:
 # ============================================================
 # Journal: persistenza incrementale su disco (JSONL)
 # ============================================================
+def _righe_journal(path):
+    """Restituisce le righe complete e gli eventuali byte finali interrotti.
+
+    La scrittura puo' interrompersi anche a meta' carattere UTF-8. Non
+    scartare mai lo snapshot, una riga terminata o un evento JSON valido.
+    """
+    with open(path, "rb") as file:
+        righe = file.readlines()
+    if len(righe) > 1 and not righe[-1].endswith(b"\n") and righe[-1].strip():
+        try:
+            json.loads(righe[-1])
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            coda = righe.pop()
+            return righe, coda
+    return righe, b""
+
+
 class Journal:
     """Log append-only della sessione corrente.
 
@@ -201,11 +218,11 @@ class Journal:
     def __init__(self, path):
         self.path = Path(path)
         self._file = None
+        self.backup = None
 
-    def avvia(self, settimana):
-        """Apre il file (sovrascrivendo un eventuale journal precedente con lo
-        stesso nome) e registra lo snapshot iniziale."""
-        self._file = open(self.path, "w", encoding="utf-8")
+    def avvia(self, settimana, *, sovrascrivi=True):
+        """Con sovrascrivi=False rifiuta di troncare una sessione esistente."""
+        self._file = open(self.path, "w" if sovrascrivi else "x", encoding="utf-8")
         self._scrivi({
             "t": "inizio",
             "lunedi": settimana.lunedi.strftime("%Y-%m-%d"),
@@ -220,6 +237,22 @@ class Journal:
         """Riapre in append un journal esistente (dopo un ripristino da crash):
         NON riscrive lo snapshot iniziale, gia' presente nel file."""
         j = cls(path)
+        righe, coda = _righe_journal(j.path)
+        if coda:
+            # La copia integrale deve essere su disco prima di staccare la coda.
+            j.backup = j.path.with_suffix(f".{datetime.now():%Y%m%d-%H%M%S-%f}.bak")
+            with j.backup.open("xb") as copia:
+                copia.writelines(righe)
+                copia.write(coda)
+                copia.flush()
+                os.fsync(copia.fileno())
+            with j.path.open("r+b") as originale:
+                if originale.read() != b"".join(righe) + coda:
+                    raise OSError("Sessione modificata durante il recupero. Riprova.")
+                originale.truncate(sum(map(len, righe)))
+        elif righe and not righe[-1].endswith(b"\n"):
+            with j.path.open("ab") as file:
+                file.write(b"\n")
         j._file = open(j.path, "a", encoding="utf-8")
         return j
 
@@ -258,14 +291,16 @@ def nome_journal(lunedi):
 
 
 def ripristina_da_journal(path):
-    """Ricostruisce una Settimana rigiocando integralmente un file journal."""
-    righe = []
-    with open(path, "r", encoding="utf-8") as fh:
-        for linea in fh:
-            linea = linea.strip()
-            if linea:
-                righe.append(json.loads(linea))
+    """Riproduce gli eventi completi. La lettura non modifica il file."""
+    linee, _ = _righe_journal(path)
+    righe = [json.loads(linea) for linea in linee if linea.strip()]
+    try:
+        return _riproduci_eventi(righe, path)
+    except (KeyError, TypeError, IndexError, AttributeError) as e:
+        raise ValueError(f"Evento non valido nel file di sessione '{path}'.") from e
 
+
+def _riproduci_eventi(righe, path):
     if not righe or righe[0].get("t") != "inizio":
         raise ValueError(f"Il file di sessione '{path}' e' danneggiato o vuoto.")
 
@@ -293,6 +328,8 @@ def ripristina_da_journal(path):
             settimana.aggiungi_nota(riga["giorno"], riga["testo"], ora=ora)
         elif tipo == "fattore":
             settimana.imposta_fattore(riga["valore"])
+        else:
+            raise ValueError(f"Evento non riconosciuto nel file di sessione '{path}': {tipo!r}")
     return settimana
 
 
@@ -332,8 +369,7 @@ def rimuovi_sessioni(paths):
 
 def _leggi_intestazione_journal(path):
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            righe = fh.readlines()
+        righe, _ = _righe_journal(path)
         if not righe:
             return None
         prima = json.loads(righe[0])
@@ -378,7 +414,8 @@ def carica_da_xlsx(path):
             if dt:
                 lunedi = dominio.lunedi_di(dt)
         if lunedi is None:
-            lunedi = dominio.lunedi_di(datetime.now())
+            raise ValueError(f"Data mancante o non valida in riepilogo_settimana!J3 "
+                             f"di '{path.name}'. Controlla la data prima di riprovare.")
 
         fattore_val = ws["Q3"].value
         fattore = float(fattore_val) if isinstance(fattore_val, (int, float)) and fattore_val > 0 \

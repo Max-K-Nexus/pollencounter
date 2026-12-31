@@ -1176,11 +1176,17 @@ class PollineCounterGUI:
 
     def _avvia_da_journal(self, path):
         try:
-            self.settimana = sessione.ripristina_da_journal(path)
-        except ValueError as e:
-            messagebox.showerror("Sessione danneggiata", str(e))
+            settimana = sessione.ripristina_da_journal(path)
+            self.journal = sessione.Journal.riprendi(path)
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Recupero non riuscito", str(e))
             return
-        self.journal = sessione.Journal.riprendi(path)
+        self.settimana = settimana
+        if self.journal.backup:
+            messagebox.showwarning(
+                "Recupero parziale",
+                "L'ultima riga era incompleta. Verifica l'ultima operazione.\n"
+                f"Copia del file originale:\n{self.journal.backup}")
         self.percorso_salvato = None
         self._origine_da_archiviare = None
         self._entra_in_lavoro()
@@ -2166,8 +2172,15 @@ class PollineCounterGUI:
         cartella = archivio.prepara_anno(self.radice, self.settimana.lunedi.year)
         percorso, n = esportatori.esporta_riepilogo_annuale(
             self.settimana, cartella, scegli_duplicati=self._scegli_duplicati_dialogo,
-            avvisa=self._avvisa_fattore_diverso)
-        if percorso:
+            avvisa=self._avvisa_fattore_diverso,
+            conferma_azzeramento=lambda data: messagebox.askyesno(
+                "Rettifica a zero",
+                f"Hai azzerato i conteggi del {data}. Azzerare anche tutti i conteggi "
+                "dell'ultima riga di questa data nel riepilogo annuale?",
+                icon="warning", default="no"))
+        if percorso and not n:
+            self._log("Riepilogo annuale invariato.")
+        elif percorso:
             self._log(f"[OK] Riepilogo annuale aggiornato: {percorso} ({n} giorni)")
         else:
             self._log("Nessun dato da esportare nel riepilogo annuale.")
@@ -2194,6 +2207,7 @@ class PollineCounterGUI:
         top = tk.Toplevel(self.root)
         top.title("Giorno gia' presente")
         ttk.Label(top, text=f"Il giorno '{data_str}' \u00e8 gi\u00e0 presente nel riepilogo annuale.\n"
+                            "Se ci sono più righe per questa data si usa l'ultima.\n"
                             "Cosa vuoi fare?", padding=(18, 14, 18, 4), justify=tk.CENTER).pack()
         # Se la finestra viene chiusa per errore (tasto X) senza scegliere un
         # pulsante, il giorno non deve essere toccato: e' l'unica scelta sicura.

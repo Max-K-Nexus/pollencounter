@@ -375,11 +375,13 @@ COME SONO ORGANIZZATI I FILE
 
 - FILE DI SESSIONE (journal): ogni inserimento, annullo, correzione
   o nota viene scritto subito su un file "~sessione_{settimana}.jsonl"
-  nella cartella "in_corso", senza aspettare il salvataggio. E' cosi'
-  che una chiusura improvvisa (Ctrl+C, crash, chiusura della finestra,
-  mancanza di corrente) non fa perdere nulla: alla prossima esecuzione
-  la sessione compare tra quelle recuperabili (vedi RIPRESA O NUOVO
-  FILE) e viene ricostruita esattamente com'era.
+  nella cartella "in_corso", senza aspettare il salvataggio. Dopo una
+  chiusura improvvisa puoi riprendere le operazioni registrate.
+  Se l'ultima riga e' incompleta il programma conserva una copia .bak
+  dell'originale prima di riprendere. Controlla l'ultima operazione.
+  Se l'intestazione o una riga interna non sono leggibili, il recupero
+  si ferma. Dalla riga di comando, riprendi la sessione gia' esistente
+  prima di iniziare una nuova lettura della stessa settimana.
 
 - SALVATAGGIO DEFINITIVO (comando "q", oppure "s" per salvare senza
   uscire): scrive il file .xlsx vero e proprio, a partire dal
@@ -427,6 +429,21 @@ convertiti alle formule al primo aggiornamento.
 Il riepilogo annuale sta nella cartella dell'anno (es. 2026/), uno
 solo per anno: non si sdoppia piu' se si salva il settimanale altrove.
 
+Se una data e' gia' presente, scegli separatamente per ogni giorno.
+  - Sovrascrivi sostituisce la lettura del giorno.
+  - Somma aggiunge i nuovi conteggi e conserva quelli delle specie
+    assenti nella nuova lettura.
+  - Nuova riga conserva entrambe le letture nel foglio Dati e nel
+    Calendario. Il foglio W## mostra l'ultima riga per ciascuna data.
+    Anche le correzioni successive si applicano all'ultima riga.
+  - Annulla lascia invariata la data. Gli altri giorni sono indipendenti.
+Un giorno vuoto non cancella le letture gia' esportate. Se il log
+registra una correzione che ha azzerato la giornata, il programma
+chiede conferma prima di azzerare anche la riga del riepilogo.
+
+Se lo stesso anno contiene due settimane ISO con lo stesso numero,
+il secondo foglio include la data del lunedi' (es. W01_2024-12-30).
+
 Scegliendo "2" o "3" vengono creati due file nella cartella della
 settimana, accanto ai dati:
   - Bollettino_ITA_{settimana}.docx
@@ -439,6 +456,10 @@ e della media settimanale sono colorate secondo la scala:
   - Giallo:   Bassa concentrazione
   - Arancio:  Media concentrazione
   - Rosso:    Alta concentrazione
+
+Come nel modello Excel, la media settimanale si calcola sul totale
+grezzo moltiplicato per il fattore e diviso per sette. L'arrotondamento
+a un decimale si applica al risultato finale.
 
 La colonna "Tendenza prevista" e' lasciata vuota per la compilazione
 manuale. Il bollettino usa i template predefiniti nella cartella
